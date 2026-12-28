@@ -1,0 +1,125 @@
+"""Tests for the API client against the mock device."""
+
+from __future__ import annotations
+
+import pytest
+
+from custom_components.nanoleaf_essentials.api import (
+    ApiError,
+    CannotConnect,
+    InvalidAuth,
+    NanoleafEssentialsClient,
+    PairingNotAllowed,
+)
+from mock_device import EFFECTS, INFO, TOKEN
+
+
+def make_client(session, host, port, token=TOKEN):
+    return NanoleafEssentialsClient(session, host, token, port=port)
+
+
+async def test_probe_ok_on_404_root(device, session):
+    _, host, port = device
+    await make_client(session, host, port, None).probe()
+
+
+async def test_probe_unreachable(session):
+    # Port 1 on localhost: nothing listens there.
+    with pytest.raises(CannotConnect):
+        await NanoleafEssentialsClient(session, "127.0.0.1", None, port=1).probe()
+
+
+async def test_token_refused_while_window_closed(device, session):
+    mock, host, port = device
+    mock.pairing_open = False
+    with pytest.raises(PairingNotAllowed):
+        await make_client(session, host, port, None).request_token()
+
+
+async def test_token_granted_while_window_open(device, session):
+    mock, host, port = device
+    mock.pairing_open = True
+    assert await make_client(session, host, port, None).request_token() == TOKEN
+
+
+async def test_token_falls_back_to_get_on_405(device, session):
+    mock, host, port = device
+    mock.pairing_open = True
+    mock.new_methods_allowed = {"GET"}
+    assert await make_client(session, host, port, None).request_token() == TOKEN
+    assert [m for m, p, _ in mock.requests if p == "/new"] == ["POST", "GET"]
+
+
+async def test_info(device, session):
+    _, host, port = device
+    info = await make_client(session, host, port).get_info()
+    assert info.serial == INFO["serialNo"]
+    assert info.model == "NL72K6"
+    assert info.firmware == "3.0.26"
+
+
+async def test_state_parsing(device, session):
+    mock, host, port = device
+    state = await make_client(session, host, port).get_state()
+    assert state.on is True
+    assert state.brightness_pct == 51
+    assert (state.min_kelvin, state.max_kelvin) == (2127, 6535)
+    assert state.color_mode == "ct"
+    mock.effect = "Vapor Wave"
+    assert (await make_client(session, host, port).get_state()).color_mode == "effect"
+
+
+async def test_effects_list(device, session):
+    _, host, port = device
+    assert await make_client(session, host, port).get_effects() == EFFECTS
+    assert "Vapor Wave" in EFFECTS
+
+
+@pytest.mark.parametrize("style", ["json_string", "bare"])
+async def test_current_effect_both_body_styles(device, session, style):
+    mock, host, port = device
+    mock.effect_body_style = style
+    client = make_client(session, host, port)
+    assert await client.get_current_effect() is None  # "*Solid*" -> None
+    mock.effect = "Vapor Wave"
+    assert await client.get_current_effect() == "Vapor Wave"
+
+
+async def test_select_effect_and_unknown_effect(device, session):
+    mock, host, port = device
+    client = make_client(session, host, port)
+    await client.select_effect("Vapor Wave")
+    assert mock.effect == "Vapor Wave"
+    with pytest.raises(ApiError) as err:
+        await client.select_effect("Nope")
+    assert err.value.status == 422
+
+
+async def test_state_writes(device, session):
+    mock, host, port = device
+    client = make_client(session, host, port)
+    await client.set_on(False)
+    assert mock.on is False
+    await client.set_brightness(20)
+    assert mock.brightness == 20
+    await client.set_hs(321, 56)
+    assert (mock.hue, mock.sat, mock.color_mode) == (321, 56, "hs")
+    await client.set_color_temp(3000)
+    assert (mock.ct, mock.color_mode) == (3000, "ct")
+
+
+async def test_brightness_clamped_and_duration(device, session):
+    mock, host, port = device
+    client = make_client(session, host, port)
+    await client.set_brightness(250, duration=2.4)
+    assert mock.brightness == 100
+    body = [b for m, p, b in mock.requests if m == "PUT" and p == "/state"][-1]
+    assert body == {"brightness": {"value": 100, "duration": 2}}
+
+
+async def test_bad_token(device, session):
+    _, host, port = device
+    with pytest.raises(InvalidAuth):
+        await make_client(session, host, port, "wrong").get_state()
+    with pytest.raises(InvalidAuth):
+        await make_client(session, host, port, None).get_state()

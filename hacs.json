@@ -1,0 +1,5 @@
+{
+  "name": "Nanoleaf Essentials (Matter Wi-Fi Open API)",
+  "render_readme": true,
+  "homeassistant": "2025.2.0"
+}
