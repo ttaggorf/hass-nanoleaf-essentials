@@ -18,7 +18,7 @@ from .api import (
     NanoleafError,
     PairingNotAllowed,
 )
-from .const import CONF_TOKEN, DOMAIN
+from .const import CONF_TOKEN, DOMAIN, PAIRING_INTERVAL, PAIRING_TIMEOUT
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,7 +66,9 @@ class NanoleafEssentialsConfigFlow(ConfigFlow, domain=DOMAIN):
                 async_get_clientsession(self.hass), self._host
             )
             try:
-                token = await client.request_token()
+                token = await client.request_token_when_ready(
+                    PAIRING_TIMEOUT, PAIRING_INTERVAL
+                )
                 client.token = token
                 info = await client.get_info()
             except PairingNotAllowed:

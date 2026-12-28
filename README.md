@@ -40,8 +40,10 @@ type *Integration* → download → restart Home Assistant.
 
 1. Settings → Devices & Services → Add Integration → **Nanoleaf Essentials (Matter Wi-Fi Open API)**
 2. Enter the device IP address.
-3. When prompted: open the device's settings in the Nanoleaf app, tap
-   **Connect to API**, then press **Submit** in Home Assistant **within 30 seconds**.
+3. When prompted, press **Submit**, then open the device's settings in the
+   Nanoleaf app and tap **Connect to API**. Home Assistant waits up to 30
+   seconds for the pairing window to open (tapping Connect to API first, then
+   Submit, also works).
 
 ## Using effects
 
@@ -73,7 +75,7 @@ Scene example:
 
 | Symptom | Cause / fix |
 | --- | --- |
-| "The device is not handing out tokens" | The 30 s window was closed. Tap **Connect to API**, then press Submit straight away. |
+| "The device did not open its pairing window in time" | Press Submit again, then tap **Connect to API** in the Nanoleaf app within 30 s. |
 | "Cannot connect" | Wrong IP, or HA cannot reach port 16021 (different VLAN/firewall). Test from the HA host: `curl -i http://<ip>:16021/` should return an HTTP 404 JSON reply. |
 | Entities unavailable after a while | The device's IP changed. Add a DHCP reservation. |
 | Effect name rejected | Names are case-sensitive; use exactly what the entity's `effect_list` shows. |

@@ -187,6 +187,24 @@ class NanoleafEssentialsClient:
             raise ApiError(200, "Response did not contain an auth_token")
         return str(data["auth_token"])
 
+    async def request_token_when_ready(
+        self, timeout: float = 30, interval: float = 1
+    ) -> str:
+        """Retry request_token() until the pairing window opens or time runs out.
+
+        This lets the user press Submit first and tap "Connect to API" afterwards
+        (or the other way round) instead of racing a 30 second window.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            try:
+                return await self.request_token()
+            except PairingNotAllowed:
+                if loop.time() >= deadline:
+                    raise
+                await asyncio.sleep(interval)
+
     # -------------------------------------------------------------------- reads
 
     async def get_info(self) -> DeviceInfo:

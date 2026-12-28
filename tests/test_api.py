@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from custom_components.nanoleaf_essentials.api import (
@@ -123,3 +125,30 @@ async def test_bad_token(device, session):
         await make_client(session, host, port, "wrong").get_state()
     with pytest.raises(InvalidAuth):
         await make_client(session, host, port, None).get_state()
+
+
+async def test_token_waits_for_window_to_open(device, session):
+    """Press Submit first, tap Connect to API a moment later."""
+    mock, host, port = device
+    mock.pairing_open = False
+
+    async def open_window_later():
+        await asyncio.sleep(0.4)
+        mock.pairing_open = True
+
+    task = asyncio.create_task(open_window_later())
+    client = make_client(session, host, port, None)
+    token = await client.request_token_when_ready(timeout=3, interval=0.1)
+    await task
+    assert token == TOKEN
+    # It really did retry while the window was closed.
+    assert len([r for r in mock.requests if r[1] == "/new"]) > 1
+
+
+async def test_token_wait_gives_up_after_timeout(device, session):
+    mock, host, port = device
+    mock.pairing_open = False
+    with pytest.raises(PairingNotAllowed):
+        await make_client(session, host, port, None).request_token_when_ready(
+            timeout=0.3, interval=0.1
+        )

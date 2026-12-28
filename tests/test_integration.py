@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntryState
@@ -10,7 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.nanoleaf_essentials import api
+from custom_components.nanoleaf_essentials import api, config_flow
 from custom_components.nanoleaf_essentials.const import CONF_TOKEN, DOMAIN
 from mock_device import INFO, TOKEN
 
@@ -30,8 +32,15 @@ def point_client_at_mock(monkeypatch, device):
     return host
 
 
+@pytest.fixture
+def fast_pairing(monkeypatch):
+    """Shrink the 30 s pairing wait so tests stay quick."""
+    monkeypatch.setattr(config_flow, "PAIRING_TIMEOUT", 0.3)
+    monkeypatch.setattr(config_flow, "PAIRING_INTERVAL", 0.05)
+
+
 async def test_config_flow_pairing_then_create_entry(
-    hass: HomeAssistant, device, point_client_at_mock
+    hass: HomeAssistant, device, point_client_at_mock, fast_pairing
 ):
     mock, _, _ = device
     host = point_client_at_mock
@@ -46,7 +55,7 @@ async def test_config_flow_pairing_then_create_entry(
     )
     assert result["type"] is FlowResultType.FORM and result["step_id"] == "pair"
 
-    # Submit while the pairing window is closed -> friendly error, stay on step.
+    # Submit while the pairing window never opens -> friendly error, stay on step.
     mock.pairing_open = False
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.FORM
@@ -176,3 +185,31 @@ async def test_unreachable_device_retries(hass: HomeAssistant, monkeypatch):
     monkeypatch.setattr(api, "DEFAULT_PORT", 1)
     entry = await setup_entry(hass, "127.0.0.1")
     assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_config_flow_waits_for_connect_to_api(
+    hass: HomeAssistant, device, point_client_at_mock, monkeypatch
+):
+    """Press Submit first; the user taps Connect to API during the wait."""
+    mock, _, _ = device
+    host = point_client_at_mock
+    monkeypatch.setattr(config_flow, "PAIRING_TIMEOUT", 5)
+    monkeypatch.setattr(config_flow, "PAIRING_INTERVAL", 0.05)
+    mock.pairing_open = False
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: host}
+    )
+
+    async def user_taps_connect_to_api():
+        await asyncio.sleep(0.5)
+        mock.pairing_open = True
+
+    tap = asyncio.create_task(user_taps_connect_to_api())
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    await tap
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_TOKEN] == TOKEN
