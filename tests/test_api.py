@@ -159,14 +159,25 @@ async def _raw_server(handler):
     return server, server.sockets[0].getsockname()[1]
 
 
-async def test_requests_ask_device_to_close_connection(session):
-    """The device pads some replies with stray bytes, so never reuse connections."""
+# Exactly what the light sends for a PUT (captured from a real device).
+REAL_DEVICE_204 = (
+    b"HTTP/1.1 204 No Content\r\n"
+    b"Content-Type: application/json\r\n"
+    b"Transfer-Encoding: chunked\r\n\r\n"
+    b"0\r\n\r\n"
+)
+
+
+async def test_put_survives_real_device_chunked_204(session):
+    """aiohttp rejects this reply with 'Bad status line' (b'0'); we must not."""
     seen: list[bytes] = []
 
     async def handle(reader, writer):
         head = await reader.readuntil(b"\r\n\r\n")
-        seen.append(head.lower())
-        writer.write(b"HTTP/1.1 204 No Content\r\n\r\n")
+        length = int(head.lower().split(b"content-length: ")[1].split(b"\r\n")[0])
+        body = await reader.readexactly(length)
+        seen.append(head + body)
+        writer.write(REAL_DEVICE_204)
         await writer.drain()
         writer.close()
 
@@ -174,32 +185,35 @@ async def test_requests_ask_device_to_close_connection(session):
     try:
         client = make_client(session, "127.0.0.1", port, "tok")
         await client.set_on(True)
-        await client.set_brightness(50)
+        await client.select_effect("Vapor Wave")
+        await client.set_brightness(20)
     finally:
         server.close()
         await server.wait_closed()
-    assert len(seen) == 2
-    assert all(b"connection: close" in head for head in seen)
+    assert len(seen) == 3
+    assert seen[0].startswith(b"PUT /api/v1/tok/state HTTP/1.1")
+    assert b'{"on": {"value": true}}' in seen[0]
+    assert seen[1].startswith(b"PUT /api/v1/tok/effects HTTP/1.1")
+    assert b'{"select": "Vapor Wave"}' in seen[1]
+    assert all(b"connection: close" in m.lower() for m in seen)
 
 
-async def test_retries_once_on_malformed_status_line(session):
-    calls = 0
-
+async def test_put_reports_error_status(session):
     async def handle(reader, writer):
-        nonlocal calls
         await reader.readuntil(b"\r\n\r\n")
-        calls += 1
-        if calls == 1:
-            writer.write(b"\n\n\r\n\r\n")  # what the light sent in the field
-        else:
-            writer.write(b"HTTP/1.1 204 No Content\r\n\r\n")
+        writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 4\r\n\r\nnope")
         await writer.drain()
         writer.close()
 
     server, port = await _raw_server(handle)
     try:
-        await make_client(session, "127.0.0.1", port, "tok").set_on(True)
+        with pytest.raises(InvalidAuth):
+            await make_client(session, "127.0.0.1", port, "bad").set_on(True)
     finally:
         server.close()
         await server.wait_closed()
-    assert calls == 2
+
+
+async def test_put_unreachable_is_cannot_connect(session):
+    with pytest.raises(CannotConnect):
+        await make_client(session, "127.0.0.1", 1, "tok").set_on(True)

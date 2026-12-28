@@ -142,28 +142,16 @@ class NanoleafEssentialsClient:
         else:
             url = f"{self._root}/api/v1{path}"
 
-        # The device appends stray blank lines to some replies (e.g. 204). On a
-        # reused keep-alive connection those bytes are parsed as the start of the
-        # next response and aiohttp rejects it ("Bad status line"). Closing the
-        # connection after every request avoids that; retry once if it still happens.
-        text = ""
-        status = 0
-        for attempt in (1, 2):
+        if method == "PUT":
+            status, text = await self._put(url, body)
+        else:
             try:
                 async with asyncio.timeout(REQUEST_TIMEOUT):
                     async with self._session.request(
-                        method,
-                        url,
-                        json=body,
-                        headers={"Connection": "close"},
+                        method, url, headers={"Connection": "close"}
                     ) as resp:
                         text = await resp.text()
                         status = resp.status
-                break
-            except aiohttp.ClientResponseError as err:
-                if attempt == 1 and "Bad status line" in str(err.message):
-                    continue
-                raise CannotConnect(str(err) or type(err).__name__) from err
             except (aiohttp.ClientError, TimeoutError) as err:
                 raise CannotConnect(str(err) or type(err).__name__) from err
 
@@ -179,6 +167,53 @@ class NanoleafEssentialsClient:
             return json.loads(text)
         except ValueError:
             return text
+
+    async def _put(self, url: str, body: Any) -> tuple[int, str]:
+        """Send a PUT over a bare socket and return (status, text).
+
+        The device answers PUTs with ``204 No Content`` but also sets
+        ``Transfer-Encoding: chunked`` and follows it with a stray ``0\\r\\n\\r\\n``.
+        aiohttp finishes the 204 and then tries to parse that ``0`` as the start of a
+        new response, failing with "Bad status line". We only need the status line,
+        so read just that and the headers and ignore whatever trails them.
+        """
+        path = url[len(self._root) :]
+        payload = json.dumps(body).encode()
+        request = (
+            f"PUT {path} HTTP/1.1\r\n"
+            f"Host: {self.host}:{self.port}\r\n"
+            "Content-Type: application/json\r\n"
+            f"Content-Length: {len(payload)}\r\n"
+            "Connection: close\r\n"
+            "\r\n"
+        ).encode() + payload
+
+        writer = None
+        try:
+            async with asyncio.timeout(REQUEST_TIMEOUT):
+                reader, writer = await asyncio.open_connection(self.host, self.port)
+                writer.write(request)
+                await writer.drain()
+                head = await reader.readuntil(b"\r\n\r\n")
+                status = int(head.split(b" ", 2)[1])
+                text = ""
+                if status >= 400:
+                    # Error replies carry a short message; grab what arrives.
+                    try:
+                        async with asyncio.timeout(1):
+                            text = (await reader.read(4096)).decode(errors="replace")
+                    except TimeoutError:
+                        pass
+        except (OSError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError, IndexError) as err:
+            raise CannotConnect(str(err) or type(err).__name__) from err
+        finally:
+            if writer is not None:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except OSError:
+                    pass
+        return status, text
 
     # ------------------------------------------------------------------ pairing
 
