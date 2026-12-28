@@ -71,6 +71,22 @@ Scene example:
       effect: Vapor Wave
 ```
 
+### Entering a token manually
+
+If pairing is awkward (timing, a script, or you already have a token), put the
+token in the optional **Access token** field on the first screen. Home Assistant
+checks it against the device and skips the pairing step. You can also paste a
+new token when re-authentication is requested.
+
+You can fetch a token yourself from any machine that can reach the device. Tap
+**Connect to API** in the Nanoleaf app, then within 30 seconds:
+
+```
+curl -X POST http://<device-ip>:16021/api/v1/new
+```
+
+The response contains `auth_token`. Treat it like a password.
+
 ## Troubleshooting
 
 | Symptom | Cause / fix |

@@ -213,3 +213,103 @@ async def test_config_flow_waits_for_connect_to_api(
     await tap
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_TOKEN] == TOKEN
+
+
+async def test_config_flow_manual_token(
+    hass: HomeAssistant, device, point_client_at_mock
+):
+    """A pasted token skips pairing entirely (window is closed throughout)."""
+    mock, _, _ = device
+    host = point_client_at_mock
+    mock.pairing_open = False
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: host, CONF_TOKEN: f"  {TOKEN}  "}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {CONF_HOST: host, CONF_TOKEN: TOKEN}
+    assert result["title"] == INFO["name"]
+    assert not [r for r in mock.requests if r[1] == "/new"]
+
+
+async def test_config_flow_manual_token_invalid(
+    hass: HomeAssistant, device, point_client_at_mock
+):
+    host = point_client_at_mock
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: host, CONF_TOKEN: "not-a-real-token"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+    assert result["errors"] == {"base": "invalid_auth"}
+
+    # Fix the token on the same form and it goes through.
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: host, CONF_TOKEN: TOKEN}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+
+async def test_config_flow_manual_token_unreachable(hass: HomeAssistant, monkeypatch):
+    monkeypatch.setattr(api, "DEFAULT_PORT", 1)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_TOKEN: TOKEN}
+    )
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_reauth_with_pasted_token(
+    hass: HomeAssistant, device, point_client_at_mock
+):
+    host = point_client_at_mock
+    entry = await setup_entry(hass, host, token="wrong")
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    flow = next(
+        f
+        for f in hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        if f["context"]["source"] == config_entries.SOURCE_REAUTH
+    )
+    assert flow["step_id"] == "reauth_confirm"
+
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {CONF_TOKEN: "still-wrong"}
+    )
+    assert result["errors"] == {"base": "invalid_auth"}
+
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {CONF_TOKEN: TOKEN}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    await hass.async_block_till_done()
+    assert entry.data[CONF_TOKEN] == TOKEN
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_reauth_blank_token_falls_back_to_pairing(
+    hass: HomeAssistant, device, point_client_at_mock, fast_pairing
+):
+    mock, _, _ = device
+    host = point_client_at_mock
+    entry = await setup_entry(hass, host, token="wrong")
+    mock.pairing_open = True
+    flow = next(
+        f
+        for f in hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        if f["context"]["source"] == config_entries.SOURCE_REAUTH
+    )
+    result = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
+    assert result["step_id"] == "pair"
+    result = await hass.config_entries.flow.async_configure(flow["flow_id"], {})
+    assert result["reason"] == "reauth_successful"
+    await hass.async_block_till_done()
+    assert entry.data[CONF_TOKEN] == TOKEN

@@ -14,6 +14,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import (
     CannotConnect,
+    InvalidAuth,
     NanoleafEssentialsClient,
     NanoleafError,
     PairingNotAllowed,
@@ -39,19 +40,68 @@ class NanoleafEssentialsConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             host = user_input[CONF_HOST].strip()
-            client = NanoleafEssentialsClient(async_get_clientsession(self.hass), host)
-            try:
-                await client.probe()
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
+            token = (user_input.get(CONF_TOKEN) or "").strip()
+            self._host = host
+            if token:
+                # Manual token: skip the pairing window entirely.
+                result, errors = await self._async_try_token(token)
+                if result is not None:
+                    return result
             else:
-                self._host = host
-                return await self.async_step_pair()
+                client = NanoleafEssentialsClient(
+                    async_get_clientsession(self.hass), host
+                )
+                try:
+                    await client.probe()
+                except CannotConnect:
+                    errors["base"] = "cannot_connect"
+                else:
+                    return await self.async_step_pair()
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema({vol.Required(CONF_HOST): str}),
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_HOST, default=self._host or ""): str,
+                    vol.Optional(CONF_TOKEN): str,
+                }
+            ),
             errors=errors,
+        )
+
+    async def _async_try_token(
+        self, token: str
+    ) -> tuple[ConfigFlowResult | None, dict[str, str]]:
+        """Validate a token against the device; return (result, errors)."""
+        assert self._host is not None
+        client = NanoleafEssentialsClient(
+            async_get_clientsession(self.hass), self._host, token
+        )
+        try:
+            info = await client.get_info()
+        except InvalidAuth:
+            return None, {"base": "invalid_auth"}
+        except CannotConnect:
+            return None, {"base": "cannot_connect"}
+        except NanoleafError:
+            _LOGGER.exception("Unexpected error while checking token")
+            return None, {"base": "unknown"}
+        return await self._async_finish(info, token), {}
+
+    async def _async_finish(self, info: Any, token: str) -> ConfigFlowResult:
+        """Create the entry (or update it when re-authenticating)."""
+        assert self._host is not None
+        await self.async_set_unique_id(info.serial)
+        if self.source == SOURCE_REAUTH:
+            self._abort_if_unique_id_mismatch(reason="wrong_device")
+            return self.async_update_reload_and_abort(
+                self._get_reauth_entry(),
+                data_updates={CONF_HOST: self._host, CONF_TOKEN: token},
+            )
+        self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
+        return self.async_create_entry(
+            title=info.name,
+            data={CONF_HOST: self._host, CONF_TOKEN: token},
         )
 
     async def async_step_pair(
@@ -79,18 +129,7 @@ class NanoleafEssentialsConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.exception("Unexpected error while pairing")
                 errors["base"] = "unknown"
             else:
-                await self.async_set_unique_id(info.serial)
-                if self.source == SOURCE_REAUTH:
-                    self._abort_if_unique_id_mismatch(reason="wrong_device")
-                    return self.async_update_reload_and_abort(
-                        self._get_reauth_entry(),
-                        data_updates={CONF_HOST: self._host, CONF_TOKEN: token},
-                    )
-                self._abort_if_unique_id_configured(updates={CONF_HOST: self._host})
-                return self.async_create_entry(
-                    title=info.name,
-                    data={CONF_HOST: self._host, CONF_TOKEN: token},
-                )
+                return await self._async_finish(info, token)
 
         return self.async_show_form(
             step_id="pair",
@@ -103,4 +142,24 @@ class NanoleafEssentialsConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Start re-authentication when the token stops working."""
         self._host = entry_data[CONF_HOST]
-        return await self.async_step_pair()
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Re-authenticate with a pasted token, or leave blank to pair again."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            token = (user_input.get(CONF_TOKEN) or "").strip()
+            if not token:
+                return await self.async_step_pair()
+            result, errors = await self._async_try_token(token)
+            if result is not None:
+                return result
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({vol.Optional(CONF_TOKEN): str}),
+            description_placeholders={"host": self._host},
+            errors=errors,
+        )

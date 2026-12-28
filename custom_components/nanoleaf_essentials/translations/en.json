@@ -5,7 +5,18 @@
         "title": "Nanoleaf Essentials",
         "description": "Enter the IP address of your Nanoleaf Matter Wi-Fi Essentials device (firmware 3.0.10 or newer). Giving it a DHCP reservation is a good idea.",
         "data": {
-          "host": "IP address or hostname"
+          "host": "IP address or hostname",
+          "token": "Access token (optional)"
+        },
+        "data_description": {
+          "token": "Leave blank to pair with Connect to API in the next step. If you already have a token for this device, paste it here to skip pairing."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Nanoleaf",
+        "description": "The token for {host} no longer works. Paste a new token below, or leave it blank to pair again with Connect to API.",
+        "data": {
+          "token": "Access token (optional)"
         }
       },
       "pair": {
@@ -15,6 +26,7 @@
     },
     "error": {
       "cannot_connect": "Cannot connect to the device. Check the address and that Home Assistant can reach port 16021 on it.",
+      "invalid_auth": "The device rejected that token. Check it was copied in full and has not been revoked.",
       "pairing_not_allowed": "The device did not open its pairing window in time. Select Submit again, then tap Connect to API in the Nanoleaf app within 30 seconds.",
       "unknown": "Unexpected error. Check the Home Assistant log."
     },
