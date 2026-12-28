@@ -142,13 +142,30 @@ class NanoleafEssentialsClient:
         else:
             url = f"{self._root}/api/v1{path}"
 
-        try:
-            async with asyncio.timeout(REQUEST_TIMEOUT):
-                async with self._session.request(method, url, json=body) as resp:
-                    text = await resp.text()
-                    status = resp.status
-        except (aiohttp.ClientError, TimeoutError) as err:
-            raise CannotConnect(str(err) or type(err).__name__) from err
+        # The device appends stray blank lines to some replies (e.g. 204). On a
+        # reused keep-alive connection those bytes are parsed as the start of the
+        # next response and aiohttp rejects it ("Bad status line"). Closing the
+        # connection after every request avoids that; retry once if it still happens.
+        text = ""
+        status = 0
+        for attempt in (1, 2):
+            try:
+                async with asyncio.timeout(REQUEST_TIMEOUT):
+                    async with self._session.request(
+                        method,
+                        url,
+                        json=body,
+                        headers={"Connection": "close"},
+                    ) as resp:
+                        text = await resp.text()
+                        status = resp.status
+                break
+            except aiohttp.ClientResponseError as err:
+                if attempt == 1 and "Bad status line" in str(err.message):
+                    continue
+                raise CannotConnect(str(err) or type(err).__name__) from err
+            except (aiohttp.ClientError, TimeoutError) as err:
+                raise CannotConnect(str(err) or type(err).__name__) from err
 
         if status == 401:
             raise InvalidAuth(text)
@@ -169,7 +186,9 @@ class NanoleafEssentialsClient:
         """Check that something answers HTTP on the Open API port."""
         try:
             async with asyncio.timeout(REQUEST_TIMEOUT):
-                async with self._session.get(f"{self._root}/") as resp:
+                async with self._session.get(
+                    f"{self._root}/", headers={"Connection": "close"}
+                ) as resp:
                     await resp.read()
         except (aiohttp.ClientError, TimeoutError) as err:
             raise CannotConnect(str(err) or type(err).__name__) from err

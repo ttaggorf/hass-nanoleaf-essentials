@@ -152,3 +152,54 @@ async def test_token_wait_gives_up_after_timeout(device, session):
         await make_client(session, host, port, None).request_token_when_ready(
             timeout=0.3, interval=0.1
         )
+
+
+async def _raw_server(handler):
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    return server, server.sockets[0].getsockname()[1]
+
+
+async def test_requests_ask_device_to_close_connection(session):
+    """The device pads some replies with stray bytes, so never reuse connections."""
+    seen: list[bytes] = []
+
+    async def handle(reader, writer):
+        head = await reader.readuntil(b"\r\n\r\n")
+        seen.append(head.lower())
+        writer.write(b"HTTP/1.1 204 No Content\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server, port = await _raw_server(handle)
+    try:
+        client = make_client(session, "127.0.0.1", port, "tok")
+        await client.set_on(True)
+        await client.set_brightness(50)
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert len(seen) == 2
+    assert all(b"connection: close" in head for head in seen)
+
+
+async def test_retries_once_on_malformed_status_line(session):
+    calls = 0
+
+    async def handle(reader, writer):
+        nonlocal calls
+        await reader.readuntil(b"\r\n\r\n")
+        calls += 1
+        if calls == 1:
+            writer.write(b"\n\n\r\n\r\n")  # what the light sent in the field
+        else:
+            writer.write(b"HTTP/1.1 204 No Content\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server, port = await _raw_server(handle)
+    try:
+        await make_client(session, "127.0.0.1", port, "tok").set_on(True)
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert calls == 2
